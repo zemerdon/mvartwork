@@ -24,9 +24,9 @@ import urllib.error
 
 APP_ROOT=Path("/opt/mvartwork")
 DATA=Path("/var/lib/mvartwork")
-TOKEN=Path("/var/lib/series-vision-metadata/mvartwork-token")
+TOKEN=Path("/var/lib/media-vision-api/mvartwork-token")
 UNIT=Path("/etc/systemd/system/mvartwork.service")
-SERVICE_USER="seriesvision-metadata"
+SERVICE_USER="media-vision-api"
 FILES={"mvartwork/__init__.py","mvartwork/__main__.py",
        "mvartwork/service.py","mvartwork/backup.py","deploy/install.py","README.md"}
 SERVICE="""[Unit]
@@ -36,12 +36,12 @@ After=network-online.target
 
 [Service]
 Type=simple
-User=seriesvision-metadata
-Group=seriesvision-metadata
+User=media-vision-api
+Group=media-vision-api
 WorkingDirectory=/opt/mvartwork/current
 Environment=PYTHONPATH=/opt/mvartwork/current
 Environment=MVARTWORK_DATA_DIR=/var/lib/mvartwork
-Environment=MVARTWORK_TOKEN_FILE=/var/lib/series-vision-metadata/mvartwork-token
+Environment=MVARTWORK_TOKEN_FILE=/var/lib/media-vision-api/mvartwork-token
 ExecStart=/usr/bin/python3 -m mvartwork
 Restart=on-failure
 RestartSec=3
