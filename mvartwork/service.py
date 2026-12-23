@@ -287,6 +287,7 @@ class Store:
             except (ValueError,TypeError):return {}
         latest=int(opts.get("sync_request_id","0"))
         return {"autoSync":opts.get("auto_sync","1")=="1",
+                "syncFenceVersion":1,
                 "requestId":latest,
                 "requested":{manager:int(opts.get("sync_request_"+manager,str(latest)))
                              for manager in ("series","movie")},
@@ -380,8 +381,16 @@ class Store:
             db.execute("INSERT INTO options(key,value) VALUES('sync_stop_id',?) "
                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",(str(stop_id),))
             db.execute("INSERT INTO options(key,value) VALUES('sync_stop_at',?) "
-                       "ON CONFLICT(key) DO UPDATE SET value=excluded.value",(now(),))
+                       "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                       (datetime.now(timezone.utc).isoformat(),))
             for manager in ("series","movie"):
+                # Also fence unreported legacy automatic work: no progress
+                # record need exist when the operator presses Stop.
+                request_row=db.execute("SELECT value FROM options WHERE key=?",
+                                       ("sync_request_"+manager,)).fetchone()
+                db.execute("INSERT INTO options(key,value) VALUES(?,?) "
+                           "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                           ("sync_stop_request_"+manager,request_row[0] if request_row else "0"))
                 current=db.execute("SELECT value FROM options WHERE key=?",
                                    ("sync_progress_"+manager,)).fetchone()
                 if not current:continue
@@ -406,6 +415,12 @@ class Store:
         stage=data.get("stage")
         started=data.get("startedAt")
         failures=data.get("failures",0)
+        stop_id=data.get("stopId")
+        begin=data.get("begin",False)
+        fenced=stop_id is not None
+        if (type(begin) is not bool or (fenced and (type(stop_id) is not int or stop_id<0))
+            or (begin and (not fenced or state!="running" or processed!=0))):
+            raise ValueError("Invalid synchronization generation.")
         if (type(request) is not int or request<0 or
             type(processed) is not int or type(total) is not int or
             not (0<=processed<=total<=50000) or
@@ -432,21 +447,61 @@ class Store:
             if current:
                 try:previous=json.loads(current[0])
                 except (ValueError,TypeError):pass
-            # Do not allow late writes from an earlier run to replace this
-            # request's newer progress. Also preserve completed cancellation.
-            if (previous.get("requestId")==request and
-                previous.get("runId")==run_id and
-                previous.get("state") in ("complete","failed","cancelled") and
-                state=="running"):
-                raise ValueError("Cannot reopen completed synchronization.")
-            if previous.get("requestId")==request and previous.get("state")=="stopping":
-                if state in ("running","complete"):
-                    state="stopping"
-                    stage="Cancellation requested"
+            same_request=previous.get("requestId")==request
+            same_run=same_request and previous.get("runId")==run_id
+            previous_state=previous.get("state") if same_request else None
+            previous_stop=previous.get("stopId") if same_request else None
+            stop_row=db.execute("SELECT value FROM options WHERE key='sync_stop_id'").fetchone()
+            current_stop=int(stop_row[0] if stop_row else "0")
+            # Only a worker bound to the exact running generation may
+            # acknowledge cancellation. It cannot publish a snapshot or
+            # reopen the stopped run, even if another auto run has begun.
+            if (same_run and previous_state=="stopping" and
+                (not fenced and previous_stop is None or fenced and previous_stop==stop_id)):
+                if state in ("cancelled","failed"):
+                    state="cancelled"
+                    stage="Synchronization cancelled"
+                else:
+                    raise ValueError("Cancelled synchronization generation.")
+            elif fenced:
+                if stop_id!=current_stop:
+                    raise ValueError("Stale synchronization stop generation.")
+                if begin:
+                    if same_run and (previous_state!="running" or previous_stop!=stop_id
+                                     or previous.get("processed",0)>0):
+                        raise ValueError("Cannot reopen completed synchronization.")
+                    # A restarted Core can legitimately replace an abandoned run;
+                    # the strictly newer begin fences all subsequent old writes.
+                    if same_request and not same_run and previous_stop==stop_id and previous.get("startedAt"):
+                        prior=datetime.fromisoformat(previous["startedAt"].replace("Z","+00:00"))
+                        if timestamp<=prior:
+                            raise ValueError("Stale synchronization run.")
+                elif not (same_run and previous_stop==stop_id and previous_state=="running"):
+                    raise ValueError("Synchronization run was not accepted or has ended.")
+            else:
+                # Legacy clients remain compatible for ordinary sync, but
+                # cannot distinguish a retry of cancelled work from a new
+                # automatic run. Require a new explicit request in that case.
+                stopped_request=db.execute("SELECT value FROM options WHERE key=?",
+                                           ("sync_stop_request_"+manager,)).fetchone()
+                if same_request and previous_stop is not None:
+                    raise ValueError("Synchronization generation required.")
+                if stopped_request and request<=int(stopped_request[0]):
+                    raise ValueError("Cancelled synchronization requires a new request or generation.")
+                if previous_state=="cancelled":
+                    if state=="cancelled":
+                        return previous
+                    raise ValueError("Cannot reopen cancelled synchronization.")
+                if previous_state=="stopping":
+                    raise ValueError("Cancelled synchronization generation.")
+                if same_run and previous_state in ("complete","failed") and state=="running":
+                    raise ValueError("Cannot reopen completed synchronization.")
             payload={"requestId":request,"runId":run_id,"manager":manager,
                      "processed":processed,"total":total,"state":state,
                      "stage":stage,"failures":failures,"startedAt":started,
                      "updatedAt":now()}
+            if fenced:
+                payload["stopId"]=stop_id
             db.execute("INSERT INTO options(key,value) VALUES(?,?) "
                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                        ("sync_progress_"+manager,json.dumps(payload,sort_keys=True)))
@@ -463,8 +518,14 @@ class Store:
             raise ValueError("A verified complete manager library snapshot is required.")
         manager=data["manager"];records=data.get("records")
         request=data.get("requestId")
+        stop_id=data.get("stopId")
+        run_id=data.get("runId")
+        fenced=stop_id is not None or run_id is not None
         if request is not None and (type(request) is not int or request<0):
             raise ValueError("Invalid snapshot request ID.")
+        if fenced and (request is None or type(stop_id) is not int or stop_id<0
+                       or not isinstance(run_id,str) or not re.fullmatch(r"[a-f0-9]{32}",run_id)):
+            raise ValueError("Invalid snapshot generation.")
         if not isinstance(records,list) or not (1<=len(records)<=50000):
             raise ValueError("A complete, nonempty library snapshot is required.")
         unique=set()
@@ -483,12 +544,27 @@ class Store:
                 raise ValueError("Snapshot belongs to a superseded sync request.")
             status=db.execute("SELECT value FROM options WHERE key=?",
                               ("sync_progress_"+manager,)).fetchone()
-            if status and request is not None:
+            current_progress={}
+            if status:
                 try: current_progress=json.loads(status[0])
-                except (ValueError,TypeError): current_progress={}
-                if (current_progress.get("requestId")==request and
-                    current_progress.get("state") in ("stopping","cancelled")):
+                except (ValueError,TypeError): pass
+            if current_progress.get("requestId")==expected and current_progress.get("state") in ("stopping","cancelled"):
+                raise ValueError("Cancelled sync cannot publish a completed snapshot.")
+            if fenced:
+                stop_row=db.execute("SELECT value FROM options WHERE key='sync_stop_id'").fetchone()
+                if (stop_id!=int(stop_row[0] if stop_row else "0")
+                    or current_progress.get("requestId")!=request
+                    or current_progress.get("runId")!=run_id
+                    or current_progress.get("stopId")!=stop_id
+                    or current_progress.get("state")!="running"):
+                    raise ValueError("Snapshot belongs to an inactive synchronization generation.")
+            else:
+                stopped_request=db.execute("SELECT value FROM options WHERE key=?",
+                                           ("sync_stop_request_"+manager,)).fetchone()
+                if stopped_request and expected<=int(stopped_request[0]):
                     raise ValueError("Cancelled sync cannot publish a completed snapshot.")
+                if current_progress.get("requestId")==expected and current_progress.get("stopId") is not None:
+                    raise ValueError("Snapshot synchronization generation required.")
             previous={tuple(row) for row in db.execute(
                 "SELECT manager,entity,library_id,season FROM library_snapshot WHERE manager=?",
                 (manager,)).fetchall()}

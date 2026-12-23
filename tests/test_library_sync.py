@@ -110,6 +110,83 @@ class LibrarySyncTests(unittest.TestCase):
             "records":[{"entity":"movie","library_id":"7","season":-1}]}),{"manager":"movie","count":1,"complete":True})
         self.assertEqual(self.store.library_status()["completed"]["movie"],2)
 
+    def test_cancelled_queued_request_rejects_late_legacy_progress_and_snapshot(self):
+        from datetime import datetime, timezone
+        self.store.request_library_sync({"manager":"series"})
+        self.register("series",12)
+        self.store.stop_library_sync()
+        late={"manager":"series","requestId":1,"runId":"a"*32,"state":"running",
+              "processed":0,"total":1,"stage":"Late start","startedAt":datetime.now(timezone.utc).isoformat()}
+        with self.assertRaises(ValueError):
+            self.store.publish_library_progress(late)
+        with self.assertRaises(ValueError):
+            self.snapshot("series",[12])
+        self.assertEqual(self.store.library_status()["progress"]["series"]["state"],"cancelled")
+        self.assertEqual(self.store.library_status()["snapshots"]["series"],0)
+
+    def test_stop_fences_unreported_legacy_automatic_work(self):
+        from datetime import datetime, timezone
+        self.register("movie",4)
+        self.store.stop_library_sync()
+        old={"manager":"movie","requestId":0,"runId":"a"*32,"state":"running",
+             "processed":0,"total":1,"stage":"Unreported automatic run",
+             "startedAt":datetime.now(timezone.utc).isoformat()}
+        with self.assertRaises(ValueError):self.store.publish_library_progress(old)
+        with self.assertRaises(ValueError):self.snapshot("movie",[4])
+        current=self.store.request_library_sync({"manager":"movie"})
+        old["requestId"]=current["requested"]["movie"]
+        self.store.publish_library_progress(old)
+        self.assertEqual(self.snapshot("movie",[4])["count"],1)
+
+    def test_fenced_stop_then_fresh_automatic_run_and_stale_messages(self):
+        from datetime import datetime, timezone
+        self.store.request_library_sync({"manager":"movie"})
+        self.register("movie",4)
+        def progress(run,epoch,state="running",begin=False,processed=0):
+            return self.store.publish_library_progress({
+                "manager":"movie","requestId":1,"runId":run*32,"stopId":epoch,
+                "begin":begin,"state":state,"processed":processed,"total":1,
+                "stage":"Fixture","startedAt":datetime.now(timezone.utc).isoformat()})
+        def snapshot(run,epoch):
+            return self.store.receive_library_snapshot({
+                "manager":"movie","complete":True,"requestId":1,"runId":run*32,"stopId":epoch,
+                "records":[{"entity":"movie","library_id":"4","season":-1}]})
+        self.assertEqual(self.store.library_status()["syncFenceVersion"],1)
+        progress("a",0,begin=True)
+        self.store.stop_library_sync()
+        with self.assertRaises(ValueError):progress("a",0,processed=1)
+        with self.assertRaises(ValueError):snapshot("a",0)
+        self.assertEqual(progress("a",0,"cancelled")["state"],"cancelled")
+        with self.assertRaises(ValueError):progress("a",1,begin=True)
+        with self.assertRaises(ValueError):progress("b",0,begin=True)
+        progress("b",1,begin=True)
+        with self.assertRaises(ValueError):progress("a",0,"cancelled")
+        with self.assertRaises(ValueError):snapshot("a",0)
+        with self.assertRaises(ValueError):self.snapshot("movie",[4])
+        progress("b",1,processed=1)
+        self.assertEqual(snapshot("b",1)["count"],1)
+        progress("b",1,"complete",processed=1)
+        with self.assertRaises(ValueError):progress("b",1,begin=True)
+        self.assertEqual(self.store.library_status()["completed"]["movie"],1)
+
+    def test_newer_fenced_run_replaces_abandoned_run_without_cross_manager_effects(self):
+        from datetime import datetime, timezone, timedelta
+        self.store.request_library_sync({"manager":"series"})
+        self.store.request_library_sync({"manager":"movie"})
+        start=datetime.now(timezone.utc)
+        def begin(manager,request,run,stamp):
+            return self.store.publish_library_progress({
+                "manager":manager,"requestId":request,"runId":run*32,"stopId":0,
+                "begin":True,"state":"running","processed":0,"total":1,
+                "stage":"Start","startedAt":stamp.isoformat()})
+        begin("series",1,"c",start)
+        begin("movie",2,"d",start)
+        begin("series",1,"e",start+timedelta(microseconds=1))
+        with self.assertRaises(ValueError):
+            begin("series",1,"c",start)
+        self.assertEqual(self.store.library_status()["progress"]["series"]["runId"],"e"*32)
+        self.assertEqual(self.store.library_status()["progress"]["movie"]["runId"],"d"*32)
+
     def test_snapshot_never_guesses_or_cleans_an_incomplete_collection(self):
         self.register("movie",4)
         for value in ({},{"manager":"movie","complete":True,"records":[]},
