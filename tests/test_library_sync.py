@@ -136,7 +136,12 @@ class LibrarySyncTests(unittest.TestCase):
         current=self.store.request_library_sync({"manager":"movie"})
         old["requestId"]=current["requested"]["movie"]
         self.store.publish_library_progress(old)
-        self.assertEqual(self.snapshot("movie",[4])["count"],1)
+        # A delayed very old client without a request ID cannot use a
+        # newly queued manual request to publish its cancelled snapshot.
+        with self.assertRaises(ValueError):self.snapshot("movie",[4])
+        self.assertEqual(self.store.receive_library_snapshot({
+            "manager":"movie","requestId":old["requestId"],"complete":True,
+            "records":[{"entity":"movie","library_id":"4","season":-1}]})["count"],1)
 
     def test_fenced_stop_then_fresh_automatic_run_and_stale_messages(self):
         from datetime import datetime, timezone

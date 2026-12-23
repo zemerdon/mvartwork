@@ -561,8 +561,8 @@ class Store:
             else:
                 stopped_request=db.execute("SELECT value FROM options WHERE key=?",
                                            ("sync_stop_request_"+manager,)).fetchone()
-                if stopped_request and expected<=int(stopped_request[0]):
-                    raise ValueError("Cancelled sync cannot publish a completed snapshot.")
+                if stopped_request and (request is None or expected<=int(stopped_request[0])):
+                    raise ValueError("Cancelled sync cannot publish a completed snapshot without a current request.")
                 if current_progress.get("requestId")==expected and current_progress.get("stopId") is not None:
                     raise ValueError("Snapshot synchronization generation required.")
             previous={tuple(row) for row in db.execute(
