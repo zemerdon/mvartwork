@@ -24,6 +24,9 @@ class PackageTests(unittest.TestCase):
             self.assertTrue(manifest["release"])
             self.assertEqual(left.name,"mvartwork-0.3.0.tar.gz")
             self.assertEqual(len(verified_files(left,manifest["sha256"])),6)
+            with tarfile.open(left) as archive:
+                self.assertEqual(archive.extractfile("README.md").read(),
+                                 (ROOT/"deploy"/"bundle-readme-0.3.0.md").read_bytes())
             with self.assertRaisesRegex(ValueError,"SHA256 mismatch"):
                 verified_files(left,"0"*64)
 

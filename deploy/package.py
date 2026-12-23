@@ -16,7 +16,8 @@ bundle=out/"mvartwork-0.3.0.tar.gz"
 with bundle.open("wb") as raw, gzip.GzipFile(fileobj=raw,mode="wb",mtime=0,filename="") as gz:
     with tarfile.open(fileobj=gz,mode="w") as tar:
         for rel in paths:
-            data=(root/rel).read_bytes()
+            source = Path("deploy/bundle-readme-0.3.0.md") if rel == Path("README.md") else rel
+            data=(root/source).read_bytes()
             info=tarfile.TarInfo(rel.as_posix())
             info.size=len(data);info.mtime=0;info.mode=0o644
             info.uid=info.gid=0;info.uname=info.gname=""
