@@ -123,6 +123,8 @@ def wait_for_service_health(max_attempts=35):
 
 
 def install(bundle,sha):
+    if (APP_ROOT / '.mv-debian-package').exists():
+        raise RuntimeError('MVArtwork is managed by Debian APT/dpkg.')
     entries=verified_files(bundle,sha)
     account=pwd.getpwnam(SERVICE_USER)
     release=APP_ROOT/"releases"/sha[:20]
@@ -170,6 +172,8 @@ def install(bundle,sha):
     print("mvartwork installed, running, data retained at",DATA)
 
 def uninstall(purge):
+    if (APP_ROOT / '.mv-debian-package').exists():
+        raise RuntimeError('MVArtwork is managed by Debian APT/dpkg.')
     run("systemctl","disable","--now","mvartwork.service") if UNIT.exists() else None
     UNIT.unlink(missing_ok=True)
     run("systemctl","daemon-reload")

@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+case "$1" in
+install|upgrade)
+    [ "$( . /etc/os-release; printf '%s:%s' "$ID" "$VERSION_ID")" = debian:13 ] || {
+        echo "MVArtwork requires Debian 13." >&2; exit 1; }
+    for path in /opt/mvartwork/releases /etc/systemd/system/mvartwork.service; do
+        if [ -e "$path" ] || [ -L "$path" ]; then
+            echo "Existing native MVArtwork installation detected: $path. Refusing overwrite." >&2
+            exit 1
+        fi
+    done
+    [ ! -L /opt/mvartwork ] && [ ! -L /opt/mvartwork/current ] || exit 1
+    if [ -d /opt/mvartwork/current ] && [ ! -f /opt/mvartwork/.mv-debian-package ]; then
+        echo "Unmanaged MVArtwork installation. Refusing overwrite." >&2; exit 1
+    fi
+    ;;
+esac

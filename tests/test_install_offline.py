@@ -60,6 +60,20 @@ class OfflineInstallTests(unittest.TestCase):
             self.assertTrue(any(cmd[:2]==("systemctl","restart") for cmd in calls))
 
 
+class DebianOwnershipRegression(unittest.TestCase):
+    def test_native_install_and_uninstall_refuse_debian_owned_files(self):
+        with tempfile.TemporaryDirectory() as root:
+            app = Path(root)
+            (app / ".mv-debian-package").write_text("mvartwork\n")
+            with patch.object(addon, "APP_ROOT", app), patch.object(addon, "run") as run:
+                with self.assertRaisesRegex(RuntimeError, "managed by Debian"):
+                    addon.install(app / "nonexistent.tar.gz", "0" * 64)
+                with self.assertRaisesRegex(RuntimeError, "managed by Debian"):
+                    addon.uninstall(True)
+                run.assert_not_called()
+            self.assertTrue((app / ".mv-debian-package").is_file())
+
+
 class NativeInstallerHealthRegression(unittest.TestCase):
     def test_installer_health_check_rejects_transient_systemctl_active(self):
         calls=[]

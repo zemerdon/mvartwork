@@ -1,0 +1,9 @@
+MVArtwork Debian package
+=========================
+Optional loopback-only artwork service on port 9494, administered via
+Media Vision API on port 9393. It depends on the locally installed Debian API
+package for the existing private token and administration integration;
+Core and API do not depend on MVArtwork.
+It is independently versioned and updated with verified Debian packages.
+Do not use the native Artwork installer to update a package-managed instance.
+Removal and purge preserve /var/lib/mvartwork and the pairing token.

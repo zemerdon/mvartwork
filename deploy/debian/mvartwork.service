@@ -1,0 +1,30 @@
+[Unit]
+Description=Media Vision Artwork Cache (Debian package)
+Wants=network-online.target
+After=network-online.target media-vision-api.service
+
+[Service]
+Type=simple
+User=media-vision-api
+Group=media-vision-api
+WorkingDirectory=/opt/mvartwork/current
+Environment=PYTHONPATH=/opt/mvartwork/current
+Environment=MVARTWORK_DATA_DIR=/var/lib/mvartwork
+Environment=MVARTWORK_TOKEN_FILE=/var/lib/media-vision-api/mvartwork-token
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -m mvartwork
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+ReadWritePaths=/var/lib/mvartwork
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

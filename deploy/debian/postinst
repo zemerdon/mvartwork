@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+if [ "$1" = configure ]; then
+    test -f /opt/media-vision-api/.mv-debian-package
+    python3 /usr/lib/mvartwork/ensure_token.py
+    if deb-systemd-helper --quiet was-enabled mvartwork.service; then
+        deb-systemd-helper enable mvartwork.service >/dev/null
+    fi
+    deb-systemd-helper update-state mvartwork.service >/dev/null
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+        deb-systemd-invoke restart mvartwork.service
+    fi
+fi
